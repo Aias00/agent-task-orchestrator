@@ -131,14 +131,13 @@ func PreviewPreflight(ctx context.Context, layout Layout, store *sqlite.Local, r
 	public := record.PublicCapabilities(report, ports.NodeBinding{})
 
 	var specs []ports.FrozenSpec
+	var children []ports.ChildDefinition
 	var baseCommit ports.GitOID
 	switch {
 	case req.Parent != nil:
 		baseCommit = req.Parent.Spec.Base
 		specs = append(specs, req.Parent.Spec)
-		for _, child := range req.Parent.Children {
-			specs = append(specs, child.Spec)
-		}
+		children = req.Parent.Children
 	case req.Spec != nil:
 		baseCommit = req.Spec.Base
 		specs = append(specs, *req.Spec)
@@ -147,6 +146,9 @@ func PreviewPreflight(ctx context.Context, layout Layout, store *sqlite.Local, r
 	var criteria []ports.Criterion
 	for _, spec := range specs {
 		criteria = append(criteria, spec.Contract.Acceptance...)
+	}
+	for _, child := range children {
+		criteria = append(criteria, child.Spec.Contract.Acceptance...)
 	}
 	toolFacts := map[string]ports.WorkerDiagnosticFact{}
 	for _, tool := range contract.RecognizableCheckTools(criteria) {
@@ -181,14 +183,16 @@ func PreviewPreflight(ctx context.Context, layout Layout, store *sqlite.Local, r
 			BaseCommit:      baseCommit,
 			Workspace:       req.Workspace,
 		},
-		Specs:           specs,
-		Capabilities:    public,
-		RepoAccess:      &repoAccess,
-		Baseline:        &baseline,
-		WorktreeStorage: storage,
-		ToolFacts:       toolFacts,
-		SnapshotCurrent: current,
-		SnapshotReady:   ready,
+		Specs:            specs,
+		VerificationOnly: req.Parent != nil,
+		Children:         children,
+		Capabilities:     public,
+		RepoAccess:       &repoAccess,
+		Baseline:         &baseline,
+		WorktreeStorage:  storage,
+		ToolFacts:        toolFacts,
+		SnapshotCurrent:  current,
+		SnapshotReady:    ready,
 	}, now)
 	return &summary, nil
 }

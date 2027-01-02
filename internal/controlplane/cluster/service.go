@@ -235,21 +235,30 @@ func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports
 	if err != nil {
 		return v, err
 	}
-	preview := v.Preview
-	if summary, err := s.buildClusterPreflight(ctx, caller, source.RepoAlias, v, observed); err == nil && summary != nil {
-		if attached, attachErr := contract.AttachPreflightPreview(preview, *summary); attachErr == nil {
-			preview = attached
-		}
-	} else if err != nil {
-		return ports.ValidationReceipt{}, err
+	out, err := s.validationWithPreflight(ctx, caller, source.RepoAlias, v, observed)
+	if err != nil {
+		return out, err
 	}
-	// Preview is the public contract. Normalized documents are private to PG
-	// and may contain checkout and repository paths.
-	out := ports.ValidationReceipt{Preview: publicDocument(preview)}
 	if v.Parent != nil {
 		out.ParentOriginRepository = new(v.Parent.NotificationRepository(""))
 	}
 	return out, nil
+}
+
+// Use only the authorized observations pinned during normalization. The frozen
+// documents themselves can contain private checkout and repository paths.
+func (s Service) validationWithPreflight(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, v ports.ValidationReceipt, observed map[ports.NodeID]ports.NodeObservation) (ports.ValidationReceipt, error) {
+	summary, err := s.buildClusterPreflight(ctx, caller, repo, v, observed)
+	if err != nil {
+		return ports.ValidationReceipt{}, err
+	}
+	preview := v.Preview
+	if summary != nil {
+		if attached, err := contract.AttachPreflightPreview(preview, *summary); err == nil {
+			preview = attached
+		}
+	}
+	return ports.ValidationReceipt{Preview: publicDocument(preview)}, nil
 }
 
 func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, receipt ports.ValidationReceipt, observed map[ports.NodeID]ports.NodeObservation) (*ports.PreflightSummary, error) {
@@ -257,7 +266,7 @@ func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller,
 		return nil, nil
 	}
 	now := time.Now()
-	siteFor := func(node ports.NodeObservation, specs []ports.FrozenSpec, base ports.GitOID) (ports.PreflightSummary, error) {
+	siteFor := func(node ports.NodeObservation, specs []ports.FrozenSpec, children []ports.ChildDefinition, base ports.GitOID) (ports.PreflightSummary, error) {
 		caps := record.PublicCapabilities(node.Capabilities, node.Binding)
 		authorized, err := s.authorizedNodeReceipts(ctx, caller, ports.OpValidate, ports.NodeObservation{
 			Binding:      node.Binding,
@@ -269,7 +278,14 @@ func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller,
 		caps.WorkerReceipts = authorized
 		repoAccess := clusterNodeRepoAccess(node, repo, now)
 		baseline := contract.WorkerFact(ports.WorkerPassed, ports.WorkerRepositorySource, now, "none")
-		if !contract.ValidOID(base) {
+		label := string(repo)
+		workspace := receipt.Spec != nil && s.LocalSite != nil && node.Binding == s.LocalSite.Binding &&
+			contract.IsWorkspace(s.LocalSite.WorkspaceDir, receipt.Spec.Repo)
+		if workspace {
+			label, base = "workspace", ""
+			repoAccess = contract.WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "check_repository")
+			baseline = repoAccess
+		} else if !contract.ValidOID(base) {
 			baseline = contract.WorkerFact(ports.WorkerUnknown, ports.WorkerRepositorySource, now, "check_repository")
 		}
 		current, ready := node.Current, node.Ready
@@ -287,21 +303,24 @@ func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller,
 				ServiceIdentity: serviceID,
 				SnapshotCurrent: &current,
 				SnapshotReady:   &ready,
-				Repository:      string(repo),
+				Repository:      label,
 				BaseCommit:      base,
+				Workspace:       workspace,
 			},
-			Specs:           specs,
-			Capabilities:    caps,
-			RepoAccess:      &repoAccess,
-			Baseline:        &baseline,
-			WorktreeStorage: caps.WorktreeStorage,
-			SnapshotCurrent: node.Current,
-			SnapshotReady:   node.Ready,
+			Specs:            specs,
+			VerificationOnly: receipt.Parent != nil,
+			Children:         children,
+			Capabilities:     caps,
+			RepoAccess:       &repoAccess,
+			Baseline:         &baseline,
+			WorktreeStorage:  caps.WorktreeStorage,
+			SnapshotCurrent:  node.Current,
+			SnapshotReady:    node.Ready,
 		}, now), nil
 	}
 	if receipt.Spec != nil {
 		for _, node := range observed {
-			summary, err := siteFor(node, []ports.FrozenSpec{*receipt.Spec}, receipt.Spec.Base)
+			summary, err := siteFor(node, []ports.FrozenSpec{*receipt.Spec}, nil, receipt.Spec.Base)
 			if err != nil {
 				return nil, err
 			}
@@ -326,27 +345,30 @@ func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller,
 	}
 	for _, id := range ids {
 		var siteSpecs []ports.FrozenSpec
+		var children []ports.ChildDefinition
 		for _, child := range receipt.Parent.Children {
 			if child.Execution != nil && *child.Execution == id {
-				siteSpecs = append(siteSpecs, child.Spec)
+				children = append(children, child)
 			}
 		}
 		if receipt.Parent.FinalExecution != nil && *receipt.Parent.FinalExecution == id {
 			siteSpecs = append(siteSpecs, receipt.Parent.Spec)
 		}
-		site, err := siteFor(observed[id], siteSpecs, receipt.Parent.Spec.Base)
+		site, err := siteFor(observed[id], siteSpecs, children, receipt.Parent.Spec.Base)
 		if err != nil {
 			return nil, err
 		}
 		out.Sites = append(out.Sites, ports.PreflightSiteSummary{
-			Target:     site.Target,
-			Workers:    site.Workers,
-			Reviewers:  site.Reviewers,
-			Repository: site.Repository,
+			ExecutionBoundaries: site.ExecutionBoundaries,
+			Target:              site.Target,
+			Workers:             site.Workers,
+			Reviewers:           site.Reviewers,
+			Repository:          site.Repository,
 		})
 	}
 	if len(out.Sites) == 1 {
 		out.Target = out.Sites[0].Target
+		out.ExecutionBoundaries = out.Sites[0].ExecutionBoundaries
 		out.Workers = out.Sites[0].Workers
 		out.Reviewers = out.Sites[0].Reviewers
 		out.Repository = out.Sites[0].Repository
@@ -485,7 +507,11 @@ func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if local == nil {
 		v, node, err = s.normalize(ctx, caller, ports.OpSubmit, q.SpecSource)
 	} else {
-		v, node, err = s.normalizeLocal(ctx, caller, ports.OpSubmit, q.SpecSource, local, localRepo, isParent)
+		var site *ports.NodeObservation
+		v, site, err = s.normalizeLocal(ctx, caller, ports.OpSubmit, q.SpecSource, local, localRepo, isParent)
+		if err == nil && !isParent {
+			node = &site.Binding
+		}
 	}
 	if err != nil {
 		return out, err

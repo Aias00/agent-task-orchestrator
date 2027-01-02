@@ -1,7 +1,7 @@
 package contract
 
 import (
-	"encoding/json"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -13,15 +13,17 @@ import (
 // PreflightInput supplies normalized spec context and read-only host/node
 // diagnostic observations to build a unified pre-dispatch preflight summary.
 type PreflightInput struct {
-	Target          ports.PreflightTarget
-	Specs           []ports.FrozenSpec
-	Capabilities    ports.DoctorReport
-	RepoAccess      *ports.WorkerDiagnosticFact
-	Baseline        *ports.WorkerDiagnosticFact
-	WorktreeStorage *ports.WorkerDiagnosticFact
-	ToolFacts       map[string]ports.WorkerDiagnosticFact
-	SnapshotCurrent bool
-	SnapshotReady   bool
+	Target           ports.PreflightTarget
+	Specs            []ports.FrozenSpec
+	VerificationOnly bool // Specs represent a DAG's final checks. Children still run workers.
+	Children         []ports.ChildDefinition
+	Capabilities     ports.DoctorReport
+	RepoAccess       *ports.WorkerDiagnosticFact
+	Baseline         *ports.WorkerDiagnosticFact
+	WorktreeStorage  *ports.WorkerDiagnosticFact
+	ToolFacts        map[string]ports.WorkerDiagnosticFact
+	SnapshotCurrent  bool
+	SnapshotReady    bool
 }
 
 var recognizableCheckBinaries = map[string]bool{
@@ -82,7 +84,7 @@ func BuildPreflightSummary(in PreflightInput, now time.Time) ports.PreflightSumm
 		protocol string
 		sandbox  ports.SandboxMode
 	}
-	seenWorkers := map[workerKey]bool{}
+	sandboxFacts := map[workerKey]ports.WorkerDiagnosticFact{}
 
 	type reviewerKey struct {
 		member   string
@@ -90,9 +92,7 @@ func BuildPreflightSummary(in PreflightInput, now time.Time) ports.PreflightSumm
 	}
 	seenReviewers := map[reviewerKey]bool{}
 
-	var allCriteria []ports.Criterion
-	for _, spec := range in.Specs {
-		allCriteria = append(allCriteria, spec.Contract.Acceptance...)
+	workerSandbox := func(spec ports.FrozenSpec) ports.WorkerDiagnosticFact {
 		eff := EffectiveWorker(spec.Contract)
 		proto := WorkerProtocol(eff.Kind, eff.Transport)
 		if proto == "" {
@@ -101,10 +101,33 @@ func BuildPreflightSummary(in PreflightInput, now time.Time) ports.PreflightSumm
 			}
 		}
 		wk := workerKey{provider: eff.Kind, protocol: proto, sandbox: spec.Contract.Sandbox.Mode}
-		if eff.Kind != "" && !seenWorkers[wk] {
-			seenWorkers[wk] = true
-			out.Workers = append(out.Workers, buildWorkerPreflightCheck(eff, proto, spec.Contract.Sandbox.Mode, workers, receipts, now, in.SnapshotCurrent))
+		sandbox, seen := sandboxFacts[wk]
+		if eff.Kind == "" {
+			sandbox = WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "check_sandbox")
+		} else if !seen {
+			check := buildWorkerPreflightCheck(eff, proto, wk.sandbox, workers, receipts, now, in.SnapshotCurrent && in.SnapshotReady)
+			out.Workers = append(out.Workers, check)
+			sandbox = check.Sandbox
+			sandboxFacts[wk] = sandbox
 		}
+		return sandbox
+	}
+
+	var allCriteria []ports.Criterion
+	addSpec := func(spec ports.FrozenSpec, childKey string) {
+		allCriteria = append(allCriteria, spec.Contract.Acceptance...)
+		var row ports.PreflightExecutionBoundary
+		if in.VerificationOnly && childKey == "" {
+			row = ports.PreflightExecutionBoundary{
+				VerificationOnly: true,
+				WriteScope:       "verification_only",
+				WorkerSandbox:    WorkerFact(ports.WorkerNotChecked, "", time.Time{}, "none"),
+				HostChecks:       preflightHostChecks(spec.Contract.Acceptance),
+			}
+		} else {
+			row = preflightExecutionBoundary(spec, childKey, workerSandbox(spec))
+		}
+		out.ExecutionBoundaries = append(out.ExecutionBoundaries, row)
 		if spec.Reviewer != nil {
 			if len(spec.Reviewer.Members) == 0 {
 				rk := reviewerKey{provider: spec.Reviewer.Agent.Kind}
@@ -124,6 +147,12 @@ func BuildPreflightSummary(in PreflightInput, now time.Time) ports.PreflightSumm
 		}
 	}
 
+	for _, spec := range in.Specs {
+		addSpec(spec, "")
+	}
+	for _, child := range in.Children {
+		addSpec(child.Spec, child.Name)
+	}
 	out.Repository = buildRepositoryPreflightCheck(in, allCriteria, now)
 	return out
 }
@@ -135,7 +164,12 @@ func AttachPreflightPreview(preview ports.JSONDocument, summary ports.PreflightS
 	if err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(summary)
+	preflight := object{}
+	if scopes, ok := doc["scope_comparisons"]; ok {
+		preflight["scope_comparisons"] = scopes
+	}
+	doc["preflight"] = preflight
+	raw, err := marshalPreflightSummary(doc, summary)
 	if err != nil {
 		return nil, err
 	}
@@ -143,10 +177,7 @@ func AttachPreflightPreview(preview ports.JSONDocument, summary ports.PreflightS
 	if err != nil {
 		return nil, err
 	}
-	if scopes, ok := doc["scope_comparisons"]; ok {
-		generic["scope_comparisons"] = scopes
-	}
-	doc["preflight"] = generic
+	maps.Copy(preflight, generic)
 	return Encode(doc)
 }
 

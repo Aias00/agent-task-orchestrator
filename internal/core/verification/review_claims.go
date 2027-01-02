@@ -7,12 +7,15 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+func canIndexClaims(pkg ports.ReviewPackage, blockers []ports.Finding) bool {
+	return len(pkg.RepairItems) > 0 && slices.Equal(pkg.RepairItems, contract.RepairItems(blockers)) &&
+		(pkg.Structured || contract.ExactRepairChecklist(blockers, pkg.RepairItems))
+}
+
 // Reduce repeated JSON keys and repository paths, never observations. The
 // legacy package already contains required_fix, and v2 has typed assignments.
 func compactReviewClaims(pkg ports.ReviewPackage, blockers []ports.Finding) (map[string]any, bool) {
-	if len(pkg.RepairItems) == 0 || len(pkg.WorkerChecks) != len(pkg.RepairItems) ||
-		!slices.Equal(pkg.RepairItems, contract.RepairItems(blockers)) ||
-		!pkg.Structured && !contract.ExactRepairChecklist(blockers, pkg.RepairItems) {
+	if len(pkg.WorkerChecks) != len(pkg.RepairItems) || !canIndexClaims(pkg, blockers) {
 		return nil, false
 	}
 	index := make(map[string]int)
@@ -30,8 +33,91 @@ func compactReviewClaims(pkg ports.ReviewPackage, blockers []ports.Finding) (map
 		}
 		rows[i] = [6]any{c.ItemID, c.Verified, n, c.Lines, c.Observation, c.Target}
 	}
+	return claimTable(files, rows), true
+}
+
+func claimTable(files []string, rows [][6]any) map[string]any {
 	return map[string]any{
 		"columns":    []string{"item_id", "verified", "file_index", "lines", "observation", "target"},
 		"file_index": "zero-based index into files", "files": files, "rows": rows,
-	}, true
+	}
+}
+
+// Size both encodings with the same JSON, redaction and envelope as dispatch.
+// Blanks reserve the shortest possible path, line reference and nonempty
+// observation. These are byte slots only, never worker checks or receipts.
+type frozenClaims struct {
+	full    []map[string]any
+	compact map[string]any
+}
+
+func minimumReviewClaims(pkg ports.ReviewPackage, structuredWorker bool) *frozenClaims {
+	var shape frozenClaims
+	rows := make([][6]any, len(pkg.RepairItems))
+	for i, assignment := range contract.RepairAssignments(pkg.RepairItems) {
+		id := pkg.RepairItems[i].ID
+		target, _ := assignment["target"].(*ports.RepairTarget)
+		observation := " "
+		if !structuredWorker && target != nil {
+			observation = target.Operation + " | " + observation
+			target = nil
+		}
+		row := map[string]any{"item_id": id, "verified": true, "path": " ", "lines": "  ", "observation": observation}
+		if target != nil {
+			row["target"] = target
+		}
+		shape.full = append(shape.full, row)
+		rows[i] = [6]any{id, true, 0, "  ", observation, target}
+	}
+	blockers, _ := contract.PartitionFindings(pkg.Previous)
+	if canIndexClaims(pkg, blockers) {
+		shape.compact = claimTable([]string{" "}, rows)
+	}
+	return &shape
+}
+
+// A failed first-pass case repeats the condition and operation already
+// present in the frozen assignment. Use the same typed reference as the
+// first-pass wire receipt, but only for a uniquely reversible match.
+func compactReviewPlan(checks []string, refs []map[string]any) []any {
+	type key struct{ condition, path string }
+	index := map[key]string{}
+	for _, f := range refs {
+		items, _ := f["items"].([]map[string]any)
+		for _, item := range items {
+			target, _ := item["target"].(*ports.RepairTarget)
+			condition, ok := item["condition"].(string)
+			id, _ := item["item_id"].(string)
+			if target == nil || !ok || id == "" {
+				continue
+			}
+			k := key{condition, target.File + "#" + target.Operation}
+			if _, exists := index[k]; exists {
+				index[k] = "" // ambiguous even if a later row happens to match
+			} else {
+				index[k] = id
+			}
+		}
+	}
+	plan := contract.ReviewPlan(checks)
+	for _, row := range plan {
+		entry, _ := row.(map[string]any)
+		for _, name := range []string{"original", "variants"} {
+			cases, _ := entry[name].([]map[string]any)
+			for _, c := range cases {
+				if c["outcome"] != "fail" {
+					continue
+				}
+				condition, _ := c["condition"].(string)
+				path, _ := c["path"].(string)
+				id := index[key{condition, path}]
+				if id != "" {
+					c["item_id"] = id
+					delete(c, "condition")
+					delete(c, "path")
+				}
+			}
+		}
+	}
+	return plan
 }
